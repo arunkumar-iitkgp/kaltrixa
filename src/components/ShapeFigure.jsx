@@ -1,13 +1,21 @@
 import { StyleSheet, Text, View } from 'react-native'
 import Svg, { Circle, Ellipse, Line, Path, Polygon, Rect, Text as SvgText } from 'react-native-svg'
-import { COLORS, tint } from '../theme.js'
+import { COLORS, FONTS, TYPE, tint } from '../theme.js'
 
 const W = 260
 const H = 190
 
 function Label({ x, y, children, anchor = 'middle', color }) {
   return (
-    <SvgText x={x} y={y} textAnchor={anchor} fill={COLORS.text} fontSize="15" fontWeight="bold">
+    <SvgText
+      x={x}
+      y={y}
+      textAnchor={anchor}
+      fill={COLORS.text}
+      fontSize={TYPE.monoBody.fontSize}
+      fontFamily={FONTS.mono}
+      fontWeight="bold"
+    >
       {children}
     </SvgText>
   )
@@ -157,7 +165,7 @@ function shapeArt(shape, dims, fill, stroke) {
   }
 }
 
-export default function ShapeFigure({ shape, dims = {}, name, accent = COLORS.accent, width = 260 }) {
+export default function ShapeFigure({ shape, dims = {}, name, accent = COLORS.muted, width = 260 }) {
   const fill = tint(accent, 0.12)
   return (
     <View style={[styles.figure, { width }]}>
@@ -171,5 +179,5 @@ export default function ShapeFigure({ shape, dims = {}, name, accent = COLORS.ac
 
 const styles = StyleSheet.create({
   figure: { alignItems: 'center' },
-  caption: { marginTop: 4, fontSize: 11, letterSpacing: 1.4, textTransform: 'uppercase', fontWeight: '700' },
+  caption: { ...TYPE.labelSmall, marginTop: 4 },
 })

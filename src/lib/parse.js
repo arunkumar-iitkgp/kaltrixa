@@ -3,6 +3,8 @@
  *
  * Players type answers, so be generous about *format* (1/3, 33 1/3%, "1 by 3",
  * 0.333…) while still being strict about the *mathematics*.
+ *
+ * Text answers (`kind: 'text'`) compare with case and spaces removed.
  */
 
 const UNICODE_FRACTIONS = {
@@ -81,6 +83,15 @@ export function parseNumeric(raw) {
 /** Whitespace-free, sign-normalised form — so "−2ab", "- 2ab" and "-2ab" agree. */
 const squash = (s) => String(s ?? '').replace(/\s+/g, '').replace(/[−–—]/g, '-').toLowerCase()
 
+/**
+ * Letters and words, squashed for comparison: case and spacing are the
+ * student's business, the letters are ours. So "d w", "DW" and "D-W" agree.
+ */
+export const squashLetters = (text) =>
+  String(text ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+
 const YES = new Set(['y', 'yes', 'yeah', 'true', 't', 'divisible', 'is divisible', 'yes it is'])
 const NO = new Set(['n', 'no', 'nope', 'false', 'f', 'not divisible', 'no it is not', 'indivisible'])
 
@@ -128,6 +139,16 @@ export function checkAnswer(question, raw) {
     return {
       correct: given.length === wanted.length && given.every((piece, i) => piece === wanted[i]),
     }
+  }
+
+  // Letter and word answers — the missing letters of a series, a coded word,
+  // the word a code stands for. Case and spacing are forgiven, nothing else.
+  if (question.kind === 'text') {
+    const given = squashLetters(input)
+    if (!given) return { correct: false, empty: true }
+    const wanted = squashLetters(question.answer)
+    const accepted = [wanted, ...(question.accepted ?? []).map(squashLetters)]
+    return { correct: accepted.includes(given), parsed: given }
   }
 
   // A fraction question must be answered with a fraction: 0.33 is not 1/3.

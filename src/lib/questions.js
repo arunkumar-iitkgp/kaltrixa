@@ -111,7 +111,7 @@ export const TOPICS = [
   {
     id: 'mixed',
     name: 'Mixed Challenge',
-    icon: '⚡',
+    icon: '∞',
     blurb: 'Everything, shuffled together',
     seconds: 9,
     accent: 'indigo',
@@ -201,7 +201,7 @@ const DECKS = {
   interest: interestDeck,
 }
 
-/** Deck for a topic id, including the shuffled combination for `mixed`. */
+/** Deck for a topic id, including the shuffled combinations. */
 function deckFor(topicId) {
   if (topicId === 'mixed') {
     return shuffle(Object.values(DECKS).flatMap((build) => build()))

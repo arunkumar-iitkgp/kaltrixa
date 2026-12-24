@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM"],
+    "allowJs": true,
+    "checkJs": false,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
+    "types": []
+  },
+  "include": ["App.js", "index.js", "src/**/*.js", "src/**/*.jsx"],
+  "exclude": ["node_modules", "android", "ios", "dist", "web-build", "legacy-web", "functions"]
+}

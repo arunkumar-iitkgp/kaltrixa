@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { COLORS, radii, tint } from '../theme.js'
+import { COLORS, TYPE, radii } from '../theme.js'
 import { GhostButton, PrimaryButton } from '../ui.jsx'
 import QuestionDisplay from './QuestionDisplay.jsx'
 
@@ -18,29 +18,34 @@ export default function ResultsScreen({ summary, isBest, onReplay, onHome }) {
   const accuracy = Math.round((correct / total) * 100)
   const avg = (time / total).toFixed(1)
   const [open, setOpen] = useState({})
+  const missed = history.filter((item) => !item.correct)
 
   const verdict =
     accuracy === 100
-      ? 'Flawless. You have these memorised. 🏆'
+      ? 'Flawless. You have these memorised.'
       : accuracy >= 80
-        ? 'Strong round — keep pushing the speed. 💪'
+        ? 'Strong round — keep pushing the speed.'
         : accuracy >= 50
-          ? 'Good base. Review the misses below and go again. 📘'
-          : 'Revisit the cheat sheet, then try a practice round. 🧠'
+          ? 'Good base. Review the misses below and go again.'
+          : 'Revisit the cheat sheet, then try a practice round.'
 
   return (
-    <ScrollView contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
-      <View style={styles.head}>
-        <Text style={styles.eyebrow}>{summary.topicName} · round complete</Text>
-        <View style={styles.bubble}>
-          <Text style={styles.bubbleScore}>{score}</Text>
-          <Text style={styles.bubbleLabel}>points</Text>
+    <ScrollView style={styles.screen} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <View style={styles.shell}>
+        <View style={styles.hero}>
+          <View style={styles.head}>
+            <Text style={styles.eyebrow}>{summary.topicName} · round complete</Text>
+            <View style={styles.bubble}>
+              <Text style={styles.bubbleScore}>{score}</Text>
+              <Text style={styles.bubbleLabel}>points</Text>
+            </View>
+            {isBest && <Text style={styles.newBest}>★ New personal best</Text>}
+            <Text style={styles.verdict}>{verdict}</Text>
+          </View>
         </View>
-        {isBest && <Text style={styles.newBest}>★ New personal best</Text>}
-        <Text style={styles.verdict}>{verdict}</Text>
-      </View>
 
-      <View style={styles.statGrid}>
+        <View style={styles.sheet}>
+          <View style={styles.statGrid}>
         <Stat label="Correct" value={`${correct}/${total}`} />
         <Stat label="Accuracy" value={`${accuracy}%`} />
         <Stat label="Avg / question" value={`${avg}s`} />
@@ -54,12 +59,31 @@ export default function ResultsScreen({ summary, isBest, onReplay, onHome }) {
         <GhostButton label="Choose another topic" onPress={onHome} />
       </View>
 
+      {missed.length > 0 && (
+        <View style={styles.missedBox}>
+          <Text style={styles.reviewHeading}>Missed questions</Text>
+          {missed.map((item, i) => (
+            <View key={i} style={styles.missedRow}>
+              <Text style={styles.missedPrompt}>{item.question.promptText}</Text>
+              <Text style={styles.missedAnswer}>
+                Correct answer: <Text style={styles.missedStrong}>{item.question.answerDisplay}</Text>
+                {item.raw?.trim()
+                  ? `  ·  your answer: ${item.raw.trim()}`
+                  : item.timedOut
+                    ? '  ·  timed out'
+                    : '  ·  skipped'}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
+
       <Text style={styles.reviewHeading}>Review</Text>
       {history.map((item, i) => (
-        <View key={i} style={[styles.row, { borderLeftColor: item.correct ? COLORS.ok : COLORS.bad }]}>
+        <View key={i} style={[styles.row, { borderLeftColor: item.correct ? COLORS.text : COLORS.muted }]}>
           <Pressable onPress={() => setOpen((o) => ({ ...o, [i]: !o[i] }))} style={styles.rowHead}>
-            <Text style={[styles.rowMark, { color: item.correct ? COLORS.ok : COLORS.bad }]}>
-              {item.correct ? '✓' : item.timedOut ? '⏱' : '✗'}
+            <Text style={[styles.rowMark, { color: item.correct ? COLORS.text : COLORS.muted }]}>
+              {item.correct ? '✓' : item.timedOut ? '–' : '✗'}
             </Text>
             <View style={styles.rowPrompt}>
               <QuestionDisplay display={item.question.display} />
@@ -76,7 +100,7 @@ export default function ResultsScreen({ summary, isBest, onReplay, onHome }) {
                     {item.raw?.trim() ? item.raw.trim() : item.timedOut ? 'timed out' : 'skipped'}
                   </Text>
                   {'  → '}
-                  <Text style={{ fontWeight: '700' }}>{item.question.answerDisplay}</Text>
+                  <Text style={styles.answerStrong}>{item.question.answerDisplay}</Text>
                 </>
               )}
             </Text>
@@ -94,29 +118,35 @@ export default function ResultsScreen({ summary, isBest, onReplay, onHome }) {
           )}
         </View>
       ))}
+        </View>
+      </View>
     </ScrollView>
   )
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 16, paddingBottom: 48, gap: 14 },
+  screen: { flex: 1, backgroundColor: COLORS.night },
+  scroll: { paddingBottom: 0 },
+  hero: { backgroundColor: COLORS.ocean, paddingVertical: 24, alignItems: 'center' },
+  shell: { width: '100%', maxWidth: 720, alignSelf: 'center' },
+  sheet: { backgroundColor: COLORS.bg, borderTopLeftRadius: radii.xl, borderTopRightRadius: radii.xl, marginTop: -22, padding: 16, paddingBottom: 48, gap: 14, minHeight: 420 },
   head: { alignItems: 'center', gap: 6 },
-  eyebrow: { fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', color: COLORS.muted },
+  eyebrow: { ...TYPE.label, color: COLORS.onOceanMuted },
   bubble: {
-    width: 118,
-    height: 118,
-    borderRadius: 59,
-    backgroundColor: COLORS.panel,
-    borderWidth: 2,
-    borderColor: COLORS.accent,
+    width: 112,
+    height: 112,
+    borderRadius: radii.pill,
+    backgroundColor: COLORS.oceanStrong,
+    borderWidth: 1,
+    borderColor: COLORS.oceanBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bubbleScore: { fontSize: 34, fontWeight: '800', color: COLORS.text },
-  bubbleLabel: { fontSize: 11, color: COLORS.muted, textTransform: 'uppercase', letterSpacing: 1 },
-  newBest: { fontSize: 13, fontWeight: '700', color: '#b8790f' },
-  verdict: { fontSize: 14, color: COLORS.text, textAlign: 'center' },
-  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  bubbleScore: { ...TYPE.metric, color: COLORS.onOcean },
+  bubbleLabel: { ...TYPE.labelSmall, color: COLORS.onOceanMuted },
+  newBest: { ...TYPE.subheading, color: COLORS.onOcean },
+  verdict: { ...TYPE.body, color: COLORS.onOcean, textAlign: 'center' },
+  statGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   stat: {
     flexGrow: 1,
     minWidth: '30%',
@@ -127,28 +157,40 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 2,
   },
-  statLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5, textTransform: 'uppercase', color: COLORS.muted },
-  statValue: { fontSize: 19, fontWeight: '800', color: COLORS.text },
-  actions: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
-  reviewHeading: { fontSize: 20, fontWeight: '800', color: COLORS.text },
+  statLabel: { ...TYPE.labelSmall, color: COLORS.muted },
+  statValue: { ...TYPE.numeric, color: COLORS.text },
+  actions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  reviewHeading: { ...TYPE.heading, color: COLORS.text },
+  missedBox: {
+    gap: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: radii.md,
+    backgroundColor: COLORS.panel,
+    padding: 12,
+  },
+  missedRow: { gap: 2, paddingTop: 8, borderTopWidth: 1, borderTopColor: COLORS.border },
+  missedPrompt: { ...TYPE.bodyStrong, color: COLORS.text },
+  missedAnswer: { ...TYPE.caption, color: COLORS.muted },
+  missedStrong: { ...TYPE.strong, color: COLORS.text },
   row: {
     backgroundColor: COLORS.panel,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderLeftWidth: 5,
     borderRadius: radii.md,
     padding: 12,
     gap: 8,
   },
   rowHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowMark: { fontSize: 16, fontWeight: '800' },
+  rowMark: { ...TYPE.heading },
   rowPrompt: { flex: 1, flexShrink: 1 },
-  rowTime: { fontSize: 12, color: COLORS.muted },
-  rowAnswer: { fontSize: 13.5, color: COLORS.text },
+  rowTime: { ...TYPE.monoSmall, color: COLORS.muted },
+  rowAnswer: { ...TYPE.body, color: COLORS.text },
+  answerStrong: { ...TYPE.strong },
   struck: { textDecorationLine: 'line-through', color: COLORS.muted },
-  rowBody: { gap: 4, backgroundColor: tint(COLORS.accent, 0.06), borderRadius: radii.sm, padding: 10 },
-  rowQuestion: { fontSize: 13, color: COLORS.text, marginBottom: 2 },
+  rowBody: { gap: 4, backgroundColor: COLORS.surface, borderRadius: radii.sm, padding: 10 },
+  rowQuestion: { ...TYPE.bodySmall, color: COLORS.text, marginBottom: 2 },
   solutionRow: { flexDirection: 'row', gap: 8 },
-  solutionNum: { fontSize: 13, fontWeight: '700', color: COLORS.muted },
-  solutionText: { fontSize: 13, color: COLORS.text, flexShrink: 1 },
+  solutionNum: { ...TYPE.mono, color: COLORS.muted },
+  solutionText: { ...TYPE.monoSmall, color: COLORS.text, flexShrink: 1 },
 })

@@ -1,0 +1,230 @@
+name: CI/CD Android
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'Build target (apk, aab, or both)'
+        required: true
+        default: both
+        type: choice
+        options:
+          - apk
+          - aab
+          - both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Secret scan and quality checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan for leaked secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+      - name: Fail if secret or build files are tracked in Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files | grep -Ei '(^|/)(\.env(\..+)?|google-services\.json|GoogleService-Info\.plist|service-account.*\.json|.*\.(jks|keystore|p8|p12|key|pem|mobileprovision|apk|aab))$' | grep -v '^\.env\.example$' || true)
+          if [ -n "$tracked" ]; then
+            echo "::error::Secret, config, or build files must not be tracked in Git:"
+            echo "$tracked"
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Expo Doctor
+        run: npx expo-doctor
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Logic tests
+        run: npm test
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: quality
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.event.inputs.build_target == 'both' ||
+       github.event.inputs.build_target == matrix.target)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: apk
+            profile: preview
+          - target: aab
+            profile: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Set up Expo and EAS CLI
+        uses: expo/expo-github-action@v9
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create temporary .env from GitHub Secrets
+        shell: bash
+        env:
+          EXPO_PUBLIC_FIREBASE_API_KEY: ${{ secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET: ${{ secrets.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET }}
+          EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
+          EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          for name in \
+            EXPO_PUBLIC_FIREBASE_API_KEY \
+            EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN \
+            EXPO_PUBLIC_FIREBASE_PROJECT_ID \
+            EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET \
+            EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID \
+            EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub secret: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          cat > .env <<EOF
+          EXPO_PUBLIC_FIREBASE_API_KEY=${EXPO_PUBLIC_FIREBASE_API_KEY}
+          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=${EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN}
+          EXPO_PUBLIC_FIREBASE_PROJECT_ID=${EXPO_PUBLIC_FIREBASE_PROJECT_ID}
+          EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=${EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET}
+          EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=${EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID}
+          EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=${EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID}
+          EOF
+          test -s .env
+
+      - name: Create temporary google-services.json from GitHub Secret
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing GitHub secret: GOOGLE_SERVICES_JSON_BASE64"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > google-services.json
+          test -s google-services.json
+
+      - name: Include temporary secret files in the EAS upload snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .gitignore .easignore
+          printf '\n# Temporary CI-only secret files\n!.env\n!google-services.json\n' >> .easignore
+          git status --short -- .env google-services.json
+
+      - name: Build Android ${{ matrix.target }} with EAS
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          eas build --platform android --profile "${{ matrix.profile }}" \
+            --non-interactive --wait --json > "$RUNNER_TEMP/eas-build.json"
+
+      - name: Download artifact and write build summary
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          build_json="$RUNNER_TEMP/eas-build.json"
+          jq -e . "$build_json" > /dev/null
+          filter='if type == "array" then .[0] else . end'
+          build_id=$(jq -r "${filter} | .id // empty" "$build_json")
+          build_page=$(jq -r "${filter} | .buildDetailsPageUrl // empty" "$build_json")
+          artifact_url=$(jq -r "${filter} | .artifacts.applicationArchiveUrl // .artifacts.buildUrl // empty" "$build_json")
+          if [ -z "$build_id" ]; then
+            echo "::error::Could not read build ID from EAS output"
+            exit 1
+          fi
+          if [ -z "$build_page" ]; then
+            build_page="https://expo.dev/accounts/arunkumar-iitkgp/projects/mental-maths-arcade/builds/${build_id}"
+          fi
+          mkdir -p artifacts
+          artifact_file="artifacts/kaltrixa-${{ matrix.target }}-${{ github.run_number }}.${{ matrix.target }}"
+          if [ -z "$artifact_url" ]; then
+            echo "::error::Could not read artifact URL from EAS output"
+            exit 1
+          fi
+          curl --fail --location --retry 3 --header "Authorization: Bearer ${EXPO_TOKEN}" \
+            --output "$artifact_file" "$artifact_url"
+          test -s "$artifact_file"
+          {
+            echo "### Android ${{ matrix.target }} build"
+            echo ""
+            echo "- Target: \`${{ matrix.target }}\` (EAS profile \`${{ matrix.profile }}\`)"
+            echo "- EAS build page: ${build_page}"
+            echo "- GitHub artifact: \`kaltrixa-${{ matrix.target }}-${{ github.run_number }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ${{ matrix.target }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaltrixa-${{ matrix.target }}-${{ github.run_number }}
+          path: artifacts/kaltrixa-${{ matrix.target }}-${{ github.run_number }}.${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove temporary secret files
+        if: always()
+        shell: bash
+        run: |
+          rm -f .env google-services.json .easignore "$RUNNER_TEMP/eas-build.json"

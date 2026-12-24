@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { matchedPairs } from '../lib/identities.js'
+import { BACK, NO, SLASH, YES, deadKeys, pickOption, pressKey } from '../lib/keypad.js'
 import { checkAnswer } from '../lib/parse.js'
+import { cheatSectionFor } from '../lib/review.js'
 import { sounds } from '../lib/sound.js'
-import { COLORS, accentOf, radii, tint } from '../theme.js'
-import { Chip, GhostButton, PrimaryButton } from '../ui.jsx'
+import { COLORS, TYPE, TABULAR, radii, shape, tint } from '../theme.js'
+import { GhostButton, PrimaryButton } from '../ui.jsx'
+import AnswerPad from './AnswerPad.jsx'
 import QuestionDisplay, { MathText } from './QuestionDisplay.jsx'
 import TimerRing from './TimerRing.jsx'
 
 const BASE_POINTS = 10
 const MAX_SPEED_BONUS = 5
 
-export default function GameScreen({ topic, questions, timed, onFinish, onQuit }) {
+export default function GameScreen({ topic, questions, timed, onFinish, onQuit, onOpenCheatSheet }) {
   const [index, setIndex] = useState(0)
   const [input, setInput] = useState('')
   const [pairs, setPairs] = useState({})
@@ -24,18 +27,18 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
   const [clock, setClock] = useState(0)
   const [stats, setStats] = useState({ correct: 0, bestStreak: 0, hints: 0, time: 0 })
 
-  const inputRef = useRef(null)
   const startedAt = useRef(0)
   const questionStart = useRef(0)
   const history = useRef([])
 
   const question = questions[index]
   const total = questions.length
-  const accent = accentOf(question.accent)
 
   /* ---------------- picked and paired answers ---------------- */
   const isChoice = question.kind === 'choice'
   const isMatch = question.kind === 'match'
+  /* Letters and words: typed on the keyboard, with no pad under the box. */
+  const isText = question.kind === 'text'
   const matchedCount = Object.keys(pairs).length
 
   const ownerOf = (rightKey) => Object.keys(pairs).find((left) => pairs[left] === rightKey)
@@ -133,14 +136,68 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
     if (timed && phase === 'asking' && clock >= question.seconds) submit(input, { timedOut: true })
   }, [clock, phase, timed, question.seconds, submit, input])
 
-  /* ---------------- focus ---------------- */
+  /* ---------------- keypad ---------------- */
+  const pressPad = useCallback(
+    (key) => {
+      // Option questions: the numbered key picks the option it is printed against.
+      if (isChoice) {
+        const option = pickOption(key, question.options)
+        if (option) submit(option)
+        return
+      }
+      const pressed = pressKey(input, key)
+      if (pressed.submit) submit(pressed.submit)
+      else setInput(pressed.value)
+    },
+    [input, submit, isChoice, question.options],
+  )
+
+  /* Web keyboard: number keys, Y/N, Backspace and Enter answer the question. */
   useEffect(() => {
-    if (phase === 'asking' && !isChoice && !isMatch) {
-      const id = setTimeout(() => inputRef.current?.focus(), 120)
-      return () => clearTimeout(id)
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+    const onKey = (event) => {
+      if (phase !== 'asking' || event.metaKey || event.ctrlKey || event.altKey) return
+      const tag = event.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      const dead = deadKeys(question)
+      if (event.key === 'Enter') {
+        if (isChoice) return
+        event.preventDefault()
+        if (isMatch) {
+          if (matchedCount === question.pairs.length) submit(pairingSubmission())
+          return
+        }
+        if (input.trim()) submit(input)
+        return
+      }
+      if (event.key === 'Backspace') {
+        event.preventDefault()
+        if (!dead.includes(BACK)) pressPad(BACK)
+        return
+      }
+      if (isText || isMatch) return
+      if (event.key === SLASH && !dead.includes(SLASH)) {
+        event.preventDefault()
+        pressPad(SLASH)
+        return
+      }
+      const lower = event.key.toLowerCase()
+      if (lower === 'y' || lower === 'n') {
+        const key = lower === 'y' ? YES : NO
+        if (!dead.includes(key)) {
+          event.preventDefault()
+          pressPad(key)
+        }
+        return
+      }
+      if (/^[0-9]$/.test(event.key) && !dead.includes(event.key)) {
+        event.preventDefault()
+        pressPad(event.key)
+      }
     }
-    return undefined
-  }, [phase, index, isChoice, isMatch])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [phase, question, isChoice, isMatch, isText, input, pairs, matchedCount, submit, pressPad])
 
   const next = useCallback(() => {
     if (index + 1 >= total) {
@@ -176,6 +233,7 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
   }
 
   const remaining = Math.max(0, question.seconds - clock)
+  const cheatSection = cheatSectionFor(question.topic)
   const progressPct = useMemo(
     () => ((index + (phase === 'feedback' ? 1 : 0)) / total) * 100,
     [index, phase, total],
@@ -183,44 +241,47 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
 
   return (
     <View style={styles.page}>
-      <View style={styles.bar}>
-        <GhostButton label="← Quit" onPress={onQuit} />
-        <View style={styles.progress}>
-          <View style={[styles.progressFill, { width: `${progressPct}%`, backgroundColor: accent }]} />
-        </View>
-        <View style={styles.scoreBox}>
-          <Text style={styles.scoreLabel}>Score</Text>
-          <Text style={styles.scoreValue}>{score}</Text>
-        </View>
-        <View style={styles.scoreBox}>
-          <Text style={styles.scoreLabel}>Streak</Text>
-          <Text style={styles.scoreValue}>{streak > 0 ? `${streak}×` : '—'}</Text>
+      <View style={styles.hero}>
+        <View style={styles.bar}>
+          <GhostButton label="← Quit" onPress={onQuit} onDark />
+          <View style={styles.progress}>
+            <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+          </View>
+          <View style={styles.scoreBox}>
+            <Text style={styles.scoreLabel}>Score</Text>
+            <Text style={styles.scoreValue}>{score}</Text>
+          </View>
+          <View style={styles.scoreBox}>
+            <Text style={styles.scoreLabel}>Streak</Text>
+            <Text style={styles.scoreValue}>{streak > 0 ? `${streak}×` : '—'}</Text>
+          </View>
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.body}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
+      <View style={styles.sheet}>
+        <ScrollView
+          contentContainerStyle={styles.body}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         <View style={styles.meta}>
-          <Text style={[styles.count, { color: accent }]}>
+          <Text style={styles.count}>
             {topic.name} · Q{index + 1}/{total}
           </Text>
-          {timed && <TimerRing seconds={remaining} total={question.seconds} timed accent={question.accent} />}
+          {timed && <TimerRing seconds={remaining} total={question.seconds} timed />}
         </View>
 
-        <Text style={[styles.questionLabel, { color: accent }]}>{question.label}</Text>
+        <Text style={styles.questionLabel}>{question.label}</Text>
         <Text style={styles.questionText}>{question.promptText}</Text>
         {question.display && (
           <View style={styles.prompt}>
-            <QuestionDisplay display={question.display} accent={accent} />
+            <QuestionDisplay display={question.display} />
           </View>
         )}
 
         {hintShown && phase === 'asking' && (
           <Text style={styles.hint}>
-            <Text style={{ fontWeight: '700' }}>Hint: </Text>
+            <Text style={styles.hintStrong}>Hint: </Text>
             {question.hint}
           </Text>
         )}
@@ -233,10 +294,10 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
                   <Pressable
                     key={option}
                     onPress={() => submit(option)}
-                    style={({ pressed }) => [styles.choice, { borderColor: accent }, pressed && { opacity: 0.7 }]}
+                    style={({ pressed }) => [styles.choice, pressed && { opacity: 0.7 }]}
                   >
-                    <Text style={[styles.choiceIndex, { color: accent }]}>{i + 1}</Text>
-                    <MathText text={option} accent={accent} style={styles.choiceText} />
+                    <Text style={styles.choiceIndex}>{i + 1}</Text>
+                    <MathText text={option} style={styles.choiceText} />
                   </Pressable>
                 ))}
               </View>
@@ -256,12 +317,12 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
                           onPress={() => (side === 'left' ? tapLeft(tile.key) : tapRight(tile.key))}
                           style={({ pressed }) => [
                             styles.matchTile,
-                            taken && { backgroundColor: tint(COLORS.ok, 0.12), borderColor: COLORS.ok },
-                            active && { backgroundColor: tint(accent, 0.16), borderColor: accent },
+                            taken && { backgroundColor: COLORS.surface, borderColor: COLORS.muted },
+                            active && { backgroundColor: tint(COLORS.accent, 0.16), borderColor: COLORS.accent },
                             pressed && { opacity: 0.75 },
                           ]}
                         >
-                          <MathText text={tile.text} accent={accent} style={styles.matchText} />
+                          <MathText text={tile.text} style={styles.matchText} />
                         </Pressable>
                       )
                     })}
@@ -272,13 +333,12 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
 
             {!isChoice && !isMatch && (
               <TextInput
-                ref={inputRef}
-                style={[styles.input, { borderColor: accent }]}
+                style={styles.input}
                 value={input}
                 onChangeText={setInput}
-                placeholder={question.inputHint}
+                placeholder={question.inputHint ?? 'the answer'}
                 placeholderTextColor={COLORS.muted}
-                autoCapitalize="none"
+                autoCapitalize={isText ? 'characters' : 'none'}
                 autoCorrect={false}
                 keyboardType="default"
                 returnKeyType="done"
@@ -286,36 +346,43 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
               />
             )}
 
+            {/* Every drill gets the pad except match-the-pairs, which is
+                answered by tapping tiles. */}
+            {!isMatch && !isText && (
+              <AnswerPad
+                accent={COLORS.muted}
+                disabledKeys={deadKeys(question)}
+                onKey={pressPad}
+              />
+            )}
+
             <View style={styles.answerRow}>
               {!isChoice && (
                 <PrimaryButton
                   label={isMatch ? `Check my pairs (${matchedCount}/${question.pairs.length})` : 'Enter'}
-                  accent={accent}
                   onPress={() => submit(isMatch ? pairingSubmission() : input)}
                   disabled={isMatch ? matchedCount < question.pairs.length : !input.trim()}
                   style={{ flexGrow: 1 }}
                 />
               )}
-              {question.kind === 'yesno' && (
-                <>
-                  <Chip label="Yes" onPress={() => submit('yes')} accent={accent} />
-                  <Chip label="No" onPress={() => submit('no')} accent={accent} />
-                </>
-              )}
             </View>
 
             <View style={styles.tools}>
-              {isChoice && <Text style={styles.toolNote}>tap an option</Text>}
+              {isChoice && <Text style={styles.toolNote}>tap an option, or press its number</Text>}
               {isMatch && <Text style={styles.toolNote}>tap a left tile, then its right side</Text>}
+              {isText && <Text style={styles.toolNote}>spelling does not matter — the letters do</Text>}
+              {!isChoice && !isMatch && !isText && (
+                <Text style={styles.toolNote}>tap the keys, or tap the box to type</Text>
+              )}
               <GhostButton label="Need a hint?" onPress={showHint} disabled={hintShown} />
               <GhostButton label="Show the answer" onPress={() => submit('', { skipped: true })} />
             </View>
           </View>
         ) : (
-          <View style={[styles.feedback, { borderColor: result.correct ? COLORS.ok : COLORS.bad }]}>
+          <View style={[styles.feedback, { borderColor: result.correct ? COLORS.text : COLORS.muted }]}>
             <View style={styles.feedbackHead}>
-              <Text style={[styles.feedbackBadge, { color: result.correct ? COLORS.ok : COLORS.bad }]}>
-                {result.correct ? '✓ Correct' : result.timedOut ? '⏱ Time up' : '✗ Not quite'}
+              <Text style={[styles.feedbackBadge, { color: result.correct ? COLORS.text : COLORS.muted }]}>
+                {result.correct ? '✓ Correct' : result.timedOut ? 'Time up' : '✗ Not quite'}
               </Text>
               {result.correct ? (
                 <Text style={styles.feedbackPoints}>
@@ -330,11 +397,11 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
             <Text style={styles.feedbackAnswer}>
               {result.correct ? (
                 <>
-                  Answer: <Text style={{ fontWeight: '700' }}>{question.answerDisplay}</Text>
+                  Answer: <Text style={styles.answerStrong}>{question.answerDisplay}</Text>
                 </>
               ) : (
                 <>
-                  Correct answer: <Text style={{ fontWeight: '700' }}>{question.answerDisplay}</Text>
+                  Correct answer: <Text style={styles.answerStrong}>{question.answerDisplay}</Text>
                   {result.raw?.trim()
                     ? ` · you ${isChoice || isMatch ? 'picked' : 'typed'} ${result.raw.trim()}${
                         result.feedback?.needFraction ? ' (answer must be a fraction, e.g. 1/3)' : ''
@@ -359,48 +426,68 @@ export default function GameScreen({ topic, questions, timed, onFinish, onQuit }
               ))}
             </View>
 
+            {!result.correct && cheatSection && onOpenCheatSheet && (
+              <Pressable
+                onPress={() => onOpenCheatSheet(cheatSection)}
+                accessibilityRole="link"
+                style={({ pressed }) => [styles.cheatLink, pressed && { opacity: 0.65 }]}
+              >
+                <Text style={styles.cheatLinkText}>Review this topic in the cheat sheet →</Text>
+              </Pressable>
+            )}
+
             <PrimaryButton
               label={index + 1 >= total ? 'See results →' : 'Next question →'}
-              accent={accent}
               onPress={next}
             />
           </View>
         )}
-      </ScrollView>
+        </ScrollView>
+      </View>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1 },
+  page: { flex: 1, backgroundColor: COLORS.night },
+  hero: { paddingTop: 10, paddingBottom: 30, backgroundColor: COLORS.ocean },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: COLORS.panel,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
   },
-  progress: { flex: 1, height: 8, borderRadius: 4, backgroundColor: 'rgba(61,45,71,0.10)', overflow: 'hidden' },
-  progressFill: { height: '100%', borderRadius: 4 },
+  progress: { flex: 1, height: 6, borderRadius: shape.xs, backgroundColor: COLORS.track, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: shape.xs, backgroundColor: COLORS.accent },
   scoreBox: { alignItems: 'center', minWidth: 46 },
-  scoreLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.5, color: COLORS.muted, textTransform: 'uppercase' },
-  scoreValue: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  body: { padding: 16, paddingBottom: 48, gap: 10 },
+  scoreLabel: { ...TYPE.labelSmall, color: COLORS.onOceanMuted },
+  scoreValue: { ...TYPE.subheading, ...TABULAR, color: COLORS.onOcean },
+  sheet: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
+    marginTop: -20,
+    overflow: 'hidden',
+  },
+  body: { padding: 16, paddingBottom: 48, gap: 10, width: '100%', maxWidth: 720, alignSelf: 'center' },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 58 },
-  count: { fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
-  questionLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 1.5, textTransform: 'uppercase' },
-  questionText: { fontSize: 16, fontWeight: '600', color: COLORS.text },
+  count: { ...TYPE.label, color: COLORS.muted },
+  questionLabel: { ...TYPE.label, color: COLORS.muted },
+  questionText: { ...TYPE.heading, color: COLORS.text },
   prompt: { alignItems: 'center', paddingVertical: 8 },
   hint: {
-    fontSize: 14,
+    ...TYPE.body,
     color: COLORS.text,
-    backgroundColor: tint(COLORS.accent, 0.09),
+    backgroundColor: COLORS.surface,
     borderRadius: radii.md,
     padding: 10,
   },
+  hintStrong: { ...TYPE.strong },
   asking: { gap: 12 },
   choiceGrid: { gap: 8 },
   choice: {
@@ -408,36 +495,40 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     borderWidth: 1,
-    borderRadius: radii.md,
+    borderColor: COLORS.borderStrong,
+    borderRadius: radii.pill,
     backgroundColor: COLORS.panel,
     padding: 12,
   },
-  choiceIndex: { fontSize: 13, fontWeight: '800' },
-  choiceText: { fontSize: 18, color: COLORS.text, flexShrink: 1 },
+  choiceIndex: { ...TYPE.bodySmallStrong, ...TABULAR, color: COLORS.muted },
+  choiceText: { ...TYPE.monoItem, color: COLORS.text, flexShrink: 1 },
   matchBoard: { flexDirection: 'row', gap: 10 },
   matchCol: { flex: 1, gap: 8 },
-  matchLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', color: COLORS.muted },
+  matchLabel: { ...TYPE.labelSmall, color: COLORS.muted },
   matchTile: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: radii.md,
+    borderRadius: radii.pill,
     backgroundColor: COLORS.panel,
     padding: 10,
     alignItems: 'center',
   },
-  matchText: { fontSize: 15, color: COLORS.text },
+  matchText: { ...TYPE.monoBody, color: COLORS.text },
   input: {
-    borderWidth: 2,
+    ...TYPE.monoInput,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
     borderRadius: radii.md,
     backgroundColor: COLORS.panel,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    fontSize: 20,
     color: COLORS.text,
   },
+  cheatLink: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingRight: 12 },
+  cheatLinkText: { ...TYPE.bodySmallStrong, color: COLORS.text, textDecorationLine: 'underline' },
   answerRow: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
   tools: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-  toolNote: { fontSize: 12, color: COLORS.muted },
+  toolNote: { ...TYPE.caption, color: COLORS.muted },
   feedback: {
     borderWidth: 2,
     borderRadius: radii.lg,
@@ -446,12 +537,13 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   feedbackHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  feedbackBadge: { fontSize: 16, fontWeight: '800' },
-  feedbackPoints: { fontSize: 15, fontWeight: '700', color: COLORS.ok },
-  feedbackSmall: { fontSize: 12, color: COLORS.muted },
-  feedbackAnswer: { fontSize: 14, color: COLORS.text, lineHeight: 20 },
-  solution: { gap: 4, backgroundColor: '#f8f5fd', borderRadius: radii.md, padding: 12 },
+  feedbackBadge: { ...TYPE.heading },
+  feedbackPoints: { ...TYPE.subheading, ...TABULAR, color: COLORS.text },
+  feedbackSmall: { ...TYPE.caption, color: COLORS.muted },
+  feedbackAnswer: { ...TYPE.body, color: COLORS.text },
+  answerStrong: { ...TYPE.strong },
+  solution: { gap: 4, backgroundColor: COLORS.surface, borderRadius: radii.md, padding: 12 },
   solutionRow: { flexDirection: 'row', gap: 8 },
-  solutionNum: { fontSize: 13.5, fontWeight: '700', color: COLORS.muted },
-  solutionText: { fontSize: 13.5, color: COLORS.text, flexShrink: 1 },
+  solutionNum: { ...TYPE.mono, color: COLORS.muted },
+  solutionText: { ...TYPE.monoSmall, color: COLORS.text, flexShrink: 1 },
 })

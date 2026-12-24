@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Mental Maths Arcade — feature graphic 1024x500</title>
+<style>
+  /* Rendered to PNG by scripts/gen-store-assets.cjs via headless Chrome.
+     Canvas is exactly 1024 x 500 px at device scale factor 1. */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1024px; height: 500px; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+    color: #3d2d47;
+    background:
+      radial-gradient(120% 140% at 88% 12%, rgba(124, 83, 214, 0.18) 0%, rgba(124, 83, 214, 0) 55%),
+      radial-gradient(110% 130% at 6% 96%, rgba(31, 134, 179, 0.20) 0%, rgba(31, 134, 179, 0) 58%),
+      linear-gradient(135deg, #f6f1fd 0%, #fdfbff 52%, #eef7fc 100%);
+    position: relative;
+  }
+  .canvas { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 54px; }
+
+  .text { width: 566px; margin-right: 34px; }
+
+  .pill {
+    display: inline-block;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 2.2px;
+    text-transform: uppercase;
+    color: #1f6f92;
+    background: rgba(31, 134, 179, 0.12);
+    border: 1.5px solid rgba(31, 134, 179, 0.32);
+    border-radius: 999px;
+    padding: 8px 16px 7px;
+    margin-bottom: 14px;
+  }
+
+  h1 {
+    font-size: 63px;
+    line-height: 68px;
+    font-weight: 800;
+    letter-spacing: -1.6px;
+    color: #33243d;
+  }
+  h1 .accent { color: #1f86b3; }
+
+  .sub {
+    margin-top: 12px;
+    font-size: 21px;
+    line-height: 30px;
+    color: #6f5c7c;
+    max-width: 540px;
+  }
+
+  .chips { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 9px; max-width: 560px; }
+  .chip {
+    font-size: 15px;
+    font-weight: 600;
+    color: #4a3a55;
+    background: rgba(255, 255, 255, 0.9);
+    border: 1.5px solid rgba(61, 45, 71, 0.14);
+    border-radius: 999px;
+    padding: 7px 15px;
+  }
+
+  .card {
+    width: 316px;
+    height: 316px;
+    border-radius: 30px;
+    background: #ffffff;
+    border: 1.5px solid rgba(61, 45, 71, 0.10);
+    box-shadow: 0 24px 54px rgba(61, 45, 71, 0.20);
+    padding: 26px 26px 22px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+    transform: rotate(-2.4deg);
+  }
+  .card-label {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+    color: #8a7a95;
+  }
+  .question {
+    font-size: 52px;
+    font-weight: 800;
+    letter-spacing: -1px;
+    color: #33243d;
+    margin-top: 6px;
+  }
+  .ring {
+    position: absolute;
+    top: 22px; right: 22px;
+    width: 62px; height: 62px;
+    border-radius: 50%;
+    background: conic-gradient(#1f86b3 0 72%, rgba(31, 134, 179, 0.16) 72% 100%);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ring span {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    background: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px; font-weight: 700; color: #1f6f92;
+  }
+  .answers { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .answer {
+    height: 52px;
+    border-radius: 14px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 23px; font-weight: 700;
+    background: #f4f7fb;
+    color: #4a3a55;
+    border: 1.5px solid rgba(61, 45, 71, 0.10);
+  }
+  .answer.correct {
+    background: rgba(15, 155, 122, 0.14);
+    border-color: rgba(15, 155, 122, 0.5);
+    color: #0d7a60;
+  }
+  .best { margin-top: 12px; font-size: 15px; font-weight: 600; color: #6f5c7c; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="text">
+      <div class="pill">Offline · No ads · No sign-in</div>
+      <h1>Mental Maths <span class="accent">Arcade</span></h1>
+      <p class="sub">Fast timed drills for the maths you actually use — with instant scoring and clear step-by-step solutions.</p>
+      <div class="chips">
+        <span class="chip">Percentages</span>
+        <span class="chip">Ratios</span>
+        <span class="chip">Averages</span>
+        <span class="chip">Mensuration</span>
+        <span class="chip">Speed Maths</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div>
+        <div class="card-label">Question 7 of 10</div>
+        <div class="question">72 ÷ 8 =</div>
+      </div>
+      <div class="ring"><span>7s</span></div>
+      <div>
+        <div class="answers">
+          <div class="answer correct">9</div>
+          <div class="answer">8</div>
+        </div>
+        <div class="best">Best score 12 · played 24 times</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

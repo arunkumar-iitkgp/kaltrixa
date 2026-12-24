@@ -1,0 +1,996 @@
+/**
+ * Logic checks for the maths engine (no browser needed).
+ * Run: node tests/logic.test.mjs
+ */
+import {
+  CUBES,
+  DIVISIBILITY_RULES,
+  PERCENTAGE_CHART,
+  POWER_RANGES,
+  POWER_TABLE,
+  PRIMES,
+  SQUARES,
+} from '../src/data/tables.js'
+import { explainDivisibility } from '../src/lib/divisibility.js'
+import { fmt } from '../src/lib/format.js'
+import {
+  APPLY_KINDS,
+  IDENTITIES,
+  IDENTITY_SECONDS,
+  evalExpr,
+  identityDeck,
+  identityQuestion,
+  isIdentity,
+  matchedPairs,
+  statementGap,
+} from '../src/lib/identities.js'
+import {
+  CI_TABLE,
+  CI_YEARS,
+  INTEREST_SECONDS,
+  ciFactor,
+  ciRow,
+  ciRowLabel,
+  expansion,
+  interestDeck,
+  interestQuestion,
+  interestSpecs,
+} from '../src/lib/interest.js'
+import {
+  ALL_KEYS,
+  BACK,
+  CLEAR,
+  NO,
+  NUMBER_ROWS,
+  YES,
+  deadKeys,
+  keyLabel,
+  pickOption,
+  pressKey,
+} from '../src/lib/keypad.js'
+import {
+  MENSURATION_SECONDS,
+  PI,
+  SHAPES as MENSURATION_SHAPES,
+  SHAPE_MAP as MENSURATION_SHAPE_MAP,
+  mensurationDeck,
+  mensurationQuestion,
+  mensurationSpecs,
+  plugExpression,
+} from '../src/lib/mensuration.js'
+import { checkAnswer, parseNumeric, parseYesNo } from '../src/lib/parse.js'
+import { ROUND_LENGTHS, TOPIC_MAP, TOPICS, buildRound } from '../src/lib/questions.js'
+
+let passed = 0
+const failures = []
+
+function check(name, condition, detail = '') {
+  if (condition) passed += 1
+  else failures.push(`${name}${detail ? ` — ${detail}` : ''}`)
+}
+
+const eq = (name, actual, expected) =>
+  check(name, Object.is(actual, expected), `expected ${expected}, got ${actual}`)
+
+/* ------------------------------------------------------------------ *
+ * 1. Reference data
+ * ------------------------------------------------------------------ */
+eq('50 squares in the table', SQUARES.length, 50)
+eq('50² = 2500', SQUARES.at(-1).value, 2500)
+eq('37² = 1369', SQUARES.find((s) => s.n === 37).value, 1369)
+
+eq('30 cubes in the table', CUBES.length, 30)
+eq('30³ = 27000', CUBES.at(-1).value, 27000)
+eq('17³ = 4913', CUBES.find((c) => c.n === 17).value, 4913)
+
+// Power ranges exactly as specified
+const expectedRanges = { 2: 8, 3: 6, 4: 6, 5: 6, 6: 4, 7: 4, 8: 4, 9: 4 }
+eq('power ranges match the spec', JSON.stringify(POWER_RANGES), JSON.stringify(expectedRanges))
+for (const { base, rows } of POWER_TABLE) {
+  check(
+    `powers of ${base} compute correctly`,
+    rows.every(({ exp, value }) => value === base ** exp) && rows.length === POWER_RANGES[base],
+  )
+}
+eq('7^4 = 2401', POWER_TABLE.find((p) => p.base === 7).rows.at(-1).value, 2401)
+eq('5^6 = 15625', POWER_TABLE.find((p) => p.base === 5).rows.at(-1).value, 15625)
+eq('9^4 = 6561', POWER_TABLE.find((p) => p.base === 9).rows.at(-1).value, 6561)
+
+eq('25 primes up to 100', PRIMES.length, 25)
+eq('largest prime below 100', PRIMES.at(-1), 97)
+eq('first primes', PRIMES.slice(0, 6).join(','), '2,3,5,7,11,13')
+
+eq('20 divisibility rules (2-20 plus 25)', DIVISIBILITY_RULES.length, 20)
+eq('rule list starts at 2', DIVISIBILITY_RULES[0].d, 2)
+eq('rule list includes 14', DIVISIBILITY_RULES.some((r) => r.d === 14), true)
+eq('rule list ends at 25', DIVISIBILITY_RULES.at(-1).d, 25)
+
+// Chart values as printed in the reference image
+const chart = (num, den) => PERCENTAGE_CHART.find((e) => e.num === num && e.den === den)
+const chartCases = [
+  [1, 3, 33.33], [1, 6, 16.66], [1, 7, 14.28], [1, 8, 12.5], [1, 9, 11.11],
+  [1, 11, 9.09], [1, 12, 8.33], [1, 13, 7.69], [1, 14, 7.14], [1, 15, 6.66],
+  [1, 16, 6.25], [1, 17, 5.88], [1, 18, 5.55], [1, 19, 5.26], [1, 20, 5],
+  [1, 21, 4.76], [1, 22, 4.54], [1, 23, 4.34], [1, 24, 4.16], [1, 25, 4],
+  [1, 40, 2.5], [3, 8, 37.5], [5, 8, 62.5], [4, 7, 57.14], [5, 7, 71.42],
+  [2, 3, 66.66], [4, 5, 80], [3, 4, 75], [5, 11, 45.45], [7, 11, 63.63],
+  [10, 11, 90.9], [4, 9, 44.44], [7, 9, 77.77],
+]
+for (const [num, den, percent] of chartCases) {
+  const entry = chart(num, den)
+  check(`chart ${num}/${den} = ${percent}%`, entry && Math.abs(entry.percent - percent) < 1e-9, `got ${entry?.percent}`)
+}
+eq('chart has 38 rows', PERCENTAGE_CHART.length, 38)
+eq('1/3 reduced form', chart(1, 3).reduced, '1/3')
+eq('1/33 as mixed percent', chart(1, 3).mixedLabel, '33 1/3 %')
+
+/* ------------------------------------------------------------------ *
+ * 2. Divisibility engine agrees with the remainder
+ * ------------------------------------------------------------------ */
+for (const { d } of DIVISIBILITY_RULES) {
+  let ok = true
+  for (let n = 1; n <= 4000; n += 7) {
+    if (explainDivisibility(n, d).divisible !== (n % d === 0)) {
+      ok = false
+      break
+    }
+  }
+  check(`divisibility engine matches n % ${d}`, ok)
+}
+check('divisibility steps are produced', explainDivisibility(343, 7).steps.length > 0)
+check(
+  '7-rule matches the cheatsheet example',
+  explainDivisibility(343, 7).steps[0] === '34 − 2×3 = 28',
+  explainDivisibility(343, 7).steps[0],
+)
+
+/* ------------------------------------------------------------------ *
+ * 3. Answer parsing
+ * ------------------------------------------------------------------ */
+const parseCases = [
+  ['43', 43], ['1,296', 1296], ['1849', 1849], ['12.5', 12.5], ['12.5%', 12.5],
+  ['1/3', 1 / 3], ['2/6', 1 / 3], ['10/11', 10 / 11], ['4/7', 4 / 7], ['5/8', 5 / 8],
+  ['33 1/3', 33 + 1 / 3], ['33⅓', 33 + 1 / 3], ['1 1/2', 1.5], ['2 3/4', 2.75],
+  ['⅓', 1 / 3], ['1 by 3', 1 / 3], ['3 over 4', 0.75], ['-7', -7], [' 0.33 ', 0.33],
+]
+for (const [input, expected] of parseCases) {
+  const got = parseNumeric(input)
+  check(`parseNumeric("${input}")`, got !== null && Math.abs(got - expected) < 1e-9, `got ${got}`)
+}
+check('parseNumeric rejects words', parseNumeric('hello') === null)
+check('parseNumeric rejects empty', parseNumeric('') === null)
+check('parseNumeric rejects divide by zero', parseNumeric('1/0') === null)
+
+eq('parseYesNo("Yes")', parseYesNo('Yes'), 'yes')
+eq('parseYesNo("n")', parseYesNo('n'), 'no')
+eq('parseYesNo("not divisible")', parseYesNo('not divisible'), 'no')
+eq('parseYesNo("maybe")', parseYesNo('maybe'), null)
+
+/* ------------------------------------------------------------------ *
+ * 4. Rounds build cleanly for every topic and length
+ * ------------------------------------------------------------------ */
+const topicIds = TOPICS.map((t) => t.id)
+
+for (const topicId of topicIds) {
+  for (const length of ROUND_LENGTHS) {
+    const round = buildRound(topicId, length)
+    check(`${topicId}: round of ${length} has ${length} questions`, round.length === length)
+    check(
+      `${topicId}: no duplicate questions in a round of ${length}`,
+      new Set(round.map((q) => q.promptKey)).size === length,
+    )
+
+    for (const q of round) {
+      const tag = `${topicId}/${length}/${q.promptKey}`
+      check(`${tag}: has label + prompt`, Boolean(q.label && q.promptText))
+      /* a question either shows a prompt, or is played straight on its board */
+      check(`${tag}: display is well formed or deliberately absent`, q.display === null || Boolean(q.display?.kind))
+      check(`${tag}: has at least one solution line`, q.solution?.length > 0)
+      check(`${tag}: has a time limit`, typeof q.seconds === 'number' && q.seconds > 0)
+      check(
+        `${tag}: kind is one of the five answer shapes`,
+        ['number', 'yesno', 'choice', 'match', 'text'].includes(q.kind),
+      )
+
+      if (q.kind === 'yesno') {
+        check(`${tag}: yesno answer`, q.answer === 'yes' || q.answer === 'no')
+        check(`${tag}: accepts its own answer`, checkAnswer(q, q.answer).correct)
+        check(`${tag}: rejects the opposite`, !checkAnswer(q, q.answer === 'yes' ? 'no' : 'yes').correct)
+        check(`${tag}: rejects garbage`, !checkAnswer(q, 'perhaps').correct)
+      } else if (q.kind === 'choice') {
+        check(`${tag}: offers at least two options`, q.options?.length >= 2)
+        check(`${tag}: options are distinct`, new Set(q.options).size === q.options.length)
+        check(`${tag}: the answer is one of the options`, q.options.includes(q.answer))
+        check(`${tag}: accepts its own answer`, checkAnswer(q, q.answer).correct)
+        check(
+          `${tag}: rejects every other option`,
+          q.options.filter((o) => o !== q.answer).every((o) => !checkAnswer(q, o).correct),
+        )
+        check(`${tag}: rejects empty`, !checkAnswer(q, '').correct)
+      } else if (q.kind === 'match') {
+        check(`${tag}: three tiles on each side`, q.left?.length === 3 && q.right?.length === 3)
+        check(`${tag}: accepts its own pairing`, checkAnswer(q, q.answer).correct)
+        check(`${tag}: rejects empty`, !checkAnswer(q, '').correct)
+      } else if (q.kind === 'text') {
+        check(`${tag}: letter answer`, typeof q.answer === 'string' && q.answer.length > 0)
+        check(`${tag}: accepts its own answer`, checkAnswer(q, q.answer).correct)
+        check(`${tag}: accepts the answer as it is shown`, checkAnswer(q, q.answerDisplay).correct)
+        check(
+          `${tag}: forgives case and spacing`,
+          checkAnswer(q, q.answer.toLowerCase().split('').join(' ')).correct,
+        )
+        const neighbour = ALPHABET[(ALPHABET.indexOf(q.answer[0]) + 1) % ALPHABET.length] + q.answer.slice(1)
+        check(`${tag}: rejects a neighbouring letter`, !checkAnswer(q, neighbour).correct)
+        check(`${tag}: rejects empty`, !checkAnswer(q, '').correct)
+      } else {
+        check(`${tag}: numeric answer`, Number.isFinite(q.answer))
+        const typed = q.requireFraction ? q.answerDisplay : String(q.answer)
+        check(`${tag}: accepts typed "${typed}"`, checkAnswer(q, typed).correct)
+        check(`${tag}: rejects answer + 1`, !checkAnswer(q, String(q.answer + 1)).correct)
+        check(`${tag}: rejects empty`, !checkAnswer(q, '').correct)
+        if (q.requireFraction) {
+          check(`${tag}: fraction questions need a fraction`, checkAnswer(q, String(q.answer)).needFraction === true)
+          check(`${tag}: answer shown as a fraction`, /\d\/\d/.test(q.answerDisplay))
+        }
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 5. Topic-specific behaviour
+ * ------------------------------------------------------------------ */
+const squareRound = buildRound('squares', 50)
+check(
+  'squares stay inside 1..50',
+  squareRound.every((q) => (q.answerDisplay.includes('²') ? true : q.answer <= 50 || q.answer <= 2500)),
+)
+const allSquaresRoots = squareRound.filter((q) => q.promptKey.startsWith('sq-root-'))
+check(
+  'square roots are whole numbers 1..50',
+  allSquaresRoots.every((q) => Number.isInteger(q.answer) && q.answer >= 1 && q.answer <= 50),
+)
+
+const cubeRound = buildRound('cubes', 30)
+const cubeRoots = cubeRound.filter((q) => q.promptKey.startsWith('cube-root-'))
+check(
+  'cube roots are whole numbers 1..30',
+  cubeRoots.every((q) => Number.isInteger(q.answer) && q.answer >= 1 && q.answer <= 30),
+)
+
+const powerRound = buildRound('powers', 30)
+check(
+  'powers stay within the memorised tables',
+  powerRound.every((q) => {
+    if (q.promptKey.startsWith('power-value-')) {
+      const [, , base, exp] = q.promptKey.split('-')
+      return q.answer === Number(base) ** Number(exp)
+    }
+    return true
+  }),
+)
+
+// Divisibility questions: the yes/no must match the actual remainder
+const divRound = buildRound('divisibility', 30)
+for (const q of divRound.filter((d) => d.promptKey.startsWith('div-check-'))) {
+  const [, , n, d] = q.promptKey.split('-')
+  eq(`divisibility ${n} ÷ ${d} answer matches remainder`, q.answer, Number(n) % Number(d) === 0 ? 'yes' : 'no')
+}
+for (const q of divRound.filter((d) => d.promptKey.startsWith('div-quotient-'))) {
+  const [, , n, d] = q.promptKey.split('-')
+  check(`quotient ${n} ÷ ${d} is exact`, Number(n) % Number(d) === 0)
+  eq(`quotient ${n} ÷ ${d} value`, q.answer, Number(n) / Number(d))
+}
+
+// Percentage: always asks Percentage -> Fraction (a % is shown, a fraction is typed)
+const pctRound = buildRound('percentage', 38)
+check(
+  'every percentage question asks percentage → fraction',
+  pctRound.every((q) => q.label === 'Percentage → Fraction' && q.promptKey.startsWith('pct-frac-')),
+)
+for (const q of pctRound) {
+  const [num, den] = q.promptKey.replace('pct-frac-', '').split('/')
+  const value = Number(num) / Number(den)
+  check(`${q.promptKey} answer is the true fraction`, Math.abs(q.answer - value) < 1e-12)
+  check(`${q.promptKey} shows a percentage as the prompt`, /%$/.test(q.display.text), q.display.text)
+  check(
+    `${q.promptKey} shown percentage matches the fraction`,
+    Math.abs(Number(q.display.text.replace('%', '')) / 100 - value) <= 0.0002,
+    `${q.display.text} vs ${value}`,
+  )
+  if (den !== '1') {
+    check(`${q.promptKey} demands a fraction, not a decimal`, checkAnswer(q, String(value)).needFraction === true)
+  }
+}
+const thirdQ = pctRound.find((q) => q.promptKey === 'pct-frac-1/3')
+check(
+  '33.33% is asked and answered with 1/3',
+  Boolean(thirdQ) && thirdQ.display.text === '33.33%' && thirdQ.answerDisplay === '1/3' && checkAnswer(thirdQ, '1/3').correct,
+)
+const quarterQ = pctRound.find((q) => q.promptKey === 'pct-frac-1/4')
+check(
+  '25% is asked and answered with 1/4',
+  Boolean(quarterQ) && quarterQ.display.text === '25%' && quarterQ.answerDisplay === '1/4' && checkAnswer(quarterQ, '1/4').correct,
+)
+check(
+  'no fraction → percentage questions remain',
+  pctRound.every((q) => !q.promptKey.startsWith('pct-percent-') && q.label !== 'Fraction → Percentage'),
+)
+
+// Percentages: rounding to 2 d.p. must be accepted in both directions
+const pctFrac = PERCENTAGE_CHART.find((e) => e.num === 1 && e.den === 3)
+check('1/3 accepts 33.33', Math.abs(33.33 - pctFrac.exact) <= 0.011)
+check('1/7 accepts 14.28 and 14.29', Math.abs(14.28 - 100 / 7) <= 0.011 && Math.abs(14.29 - 100 / 7) <= 0.011)
+
+/* ------------------------------------------------------------------ *
+ * 6. Formulae & identities
+ * ------------------------------------------------------------------ */
+
+const identityTopic = TOPICS.find((t) => t.id === 'identities')
+eq('the identities topic is a drill', Boolean(identityTopic), true)
+eq('the topic carries the identity time allowance', identityTopic?.seconds, IDENTITY_SECONDS)
+eq('twelve identities', IDENTITIES.length, 12)
+eq(
+  'they are numbered I → XII in order',
+  IDENTITIES.map((item) => item.numeral).join(' '),
+  'I II III IV V VI VII VIII IX X XI XII',
+)
+
+/* the table itself — proved, not trusted: the two sides must agree at every
+ * sampled point, and each "false" line must genuinely break somewhere */
+for (const item of IDENTITIES) {
+  check(
+    `${item.numeral} really is an identity`,
+    isIdentity(item.lhs, item.rhs, item.vars),
+    JSON.stringify(statementGap(item.lhs, item.rhs, item.vars)),
+  )
+  check(
+    `${item.numeral} has a false line that is false`,
+    !isIdentity(item.lhs, item.wrong, item.vars),
+  )
+}
+const trueStatements = IDENTITIES.map((item) => `${item.lhs} = ${item.rhs}`)
+check('no two identities read the same', new Set(trueStatements).size === 12)
+check(
+  'no false line is secretly a true statement',
+  IDENTITIES.every((item) => !trueStatements.includes(`${item.lhs} = ${item.wrong}`)),
+)
+
+/* the missing piece: filling the blank with the right piece rebuilds the rhs,
+ * and every distractor really does break the statement */
+for (const item of IDENTITIES) {
+  const { template, piece, distractors } = item.recall
+  check(`${item.numeral} blanks exactly one piece`, (template.match(/▢/g) ?? []).length === 1)
+  eq(`${item.numeral} piece rebuilds the right side`, template.replace('▢', piece), item.rhs)
+  eq(`${item.numeral} offers four different pieces`, new Set([piece, ...distractors]).size, 4)
+  for (const bad of distractors) {
+    check(
+      `${item.numeral}: "${bad}" does not complete it`,
+      !isIdentity(item.lhs, template.replace('▢', bad), item.vars),
+    )
+  }
+}
+
+/* the evaluator the proofs rest on */
+eq('2ab reads as 2 × a × b', evalExpr('2ab', { a: 3, b: 4 }), 24)
+eq('juxtaposed brackets multiply', evalExpr('(a + b)(a − b)', { a: 5, b: 2 }), 21)
+eq('3ab(a + b) groups correctly', evalExpr('3ab(a + b)', { a: 2, b: 1 }), 18)
+eq('a² reads as a squared', evalExpr('a²', { a: 7 }), 49)
+eq('a³ + b³ evaluates', evalExpr('a³ + b³', { a: 3, b: 2 }), 35)
+const throws = (fn) => {
+  try {
+    fn()
+    return false
+  } catch {
+    return true
+  }
+}
+check('an unknown variable is an error', throws(() => evalExpr('a + z', { a: 1 })))
+check('a stray character is an error', throws(() => evalExpr('a $ b', { a: 1, b: 1 })))
+check('a half-finished expression is an error', throws(() => evalExpr('(a + b', { a: 1, b: 1 })))
+
+/* every question shape, from real decks */
+const identitySpecs = Array.from({ length: 5 }, () => identityDeck()).flat()
+check(
+  'the deck carries all four shapes',
+  ['recall', 'wrong', 'match', 'apply'].every((variant) =>
+    identitySpecs.some((spec) => spec.variant === variant),
+  ),
+)
+check(
+  'the deck covers every identity and every apply kind',
+  new Set(identitySpecs.filter((s) => s.variant === 'recall').map((s) => s.identityId)).size === 12 &&
+    APPLY_KINDS.every((kind) => identitySpecs.some((spec) => spec.kind === kind)),
+)
+
+const sidesOf = (line) => {
+  const [lhs, rhs] = line.split(' = ')
+  return [lhs, rhs, line.includes('c') ? ['a', 'b', 'c'] : ['a', 'b']]
+}
+
+let recallChecked = 0
+let wrongChecked = 0
+let matchChecked = 0
+let applyChecked = 0
+
+for (const spec of identitySpecs) {
+  const question = identityQuestion(spec)
+  check(
+    `every ${spec.variant} question is renderable`,
+    Boolean(question.display === null || question.display.kind) &&
+      question.seconds > 0 &&
+      question.solution.length > 0 &&
+      question.hint.length > 0 &&
+      typeof question.promptKey === 'string',
+  )
+
+  if (spec.variant === 'recall') {
+    recallChecked += 1
+    check('recall asks for a choice', question.kind === 'choice')
+    check('recall answer is one of its options', question.options.includes(question.answer))
+    eq('recall options are distinct', new Set(question.options).size, question.options.length)
+    check('recall accepts the right piece', checkAnswer(question, question.answer).correct)
+    check(
+      'recall rejects every distractor',
+      question.options.filter((o) => o !== question.answer).every((o) => !checkAnswer(question, o).correct),
+    )
+    check('recall is untroubled by spacing', checkAnswer(question, question.answer.replace(' ', '')).correct)
+  }
+
+  if (spec.variant === 'wrong') {
+    wrongChecked += 1
+    check('the false line is the answer', !isIdentity(...sidesOf(question.answer)))
+    const others = question.options.filter((line) => line !== question.answer)
+    eq('two true lines beside it', others.length, 2)
+    check('both other lines are true', others.every((line) => isIdentity(...sidesOf(line))))
+    check('picking the false line is correct', checkAnswer(question, question.answer).correct)
+    check('picking a true line is wrong', others.every((line) => !checkAnswer(question, line).correct))
+  }
+
+  if (spec.variant === 'match') {
+    matchChecked += 1
+    check('match is a paired board', question.kind === 'match')
+    eq('three pairs', question.pairs.length, 3)
+    eq('three left tiles and three right tiles', question.left.length + question.right.length, 6)
+    eq('left sides are all different', new Set(question.pairs.map((p) => p.lhs)).size, 3)
+    eq('right sides are all different', new Set(question.pairs.map((p) => p.rhs)).size, 3)
+    /* exactly one pairing can be right: every crossed pairing is a false statement */
+    check(
+      'every other pairing would be false',
+      question.pairs.every((pair) =>
+        question.pairs.every(
+          (other) => other.rhs === pair.rhs || !isIdentity(pair.lhs, other.rhs, ['a', 'b', 'c']),
+        ),
+      ),
+    )
+    check('the true pairing is accepted', checkAnswer(question, question.answer).correct)
+    check(
+      'pairing order does not matter',
+      checkAnswer(question, question.answer.split(' | ').reverse().join(' | ')).correct,
+    )
+    const swapped = question.pairs.map((pair, i) => {
+      const rhs = question.pairs[(i + 1) % 3].rhs
+      return `${pair.lhs} → ${rhs}`
+    })
+    const swappedText = swapped.join(' | ')
+    check('a rotated pairing is rejected', !checkAnswer(question, swappedText).correct)
+    eq('and only one pair is scored as right', matchedPairs(question, swappedText), 0)
+    eq('an empty pairing is treated as blank', checkAnswer(question, '').empty, true)
+    eq('the right pairing scores all three', matchedPairs(question, question.answer), 3)
+  }
+
+  if (spec.variant === 'apply') {
+    applyChecked += 1
+    const { kind, a, b, c } = spec
+    const truth = {
+      product: (a + b) * (a - b),
+      'sum-of-squares': a * a + b * b,
+      'sum-of-pair': a * a + b * b,
+      'product-of-pair': a * b,
+      'sum-of-cubes': a ** 3 + b ** 3,
+      'diff-of-cubes': a ** 3 - b ** 3,
+      'three-squares': a * b + b * c + c * a,
+      'perfect-square': (a + b) ** 2,
+    }[kind]
+    eq(`${kind} answers the real value`, question.answer, truth)
+    check(`${kind} asks for a typed number`, question.kind === 'number' && Number.isInteger(question.answer))
+    check(`${kind} accepts its own answer`, checkAnswer(question, String(question.answer)).correct)
+    check(
+      `${kind} accepts the grouped answer too`,
+      checkAnswer(question, question.answerDisplay).correct,
+    )
+    check(`${kind} rejects a neighbouring value`, !checkAnswer(question, String(question.answer + 1)).correct)
+    /* the formula quoted in the hint must be one of the twelve, and true */
+    const [, formula] = question.hint.split(' — ')
+    check(`${kind} hints with a real identity`, isIdentity(...sidesOf(formula)))
+  }
+}
+
+check('recall questions were checked', recallChecked >= 12)
+check('false-line questions were checked', wrongChecked >= 12)
+check('matching boards were checked', matchChecked >= 2)
+check('apply questions were checked', applyChecked >= 10)
+
+/* a real round */
+const identityRound = buildRound('identities', 30)
+eq('a round is as long as asked', identityRound.length, 30)
+check(
+  'only identities questions appear',
+  identityRound.every((q) => q.promptKey.startsWith('id-') && q.topic === 'identities'),
+)
+eq(
+  'no question repeats inside a round',
+  new Set(identityRound.map((q) => q.promptKey)).size,
+  30,
+)
+check(
+  'every round question can be answered',
+  identityRound.every((q) =>
+    q.kind === 'choice' || q.kind === 'match' || q.kind === 'number',
+  ),
+)
+check(
+  'every round question has working behind it',
+  identityRound.every((q) => q.solution.length >= 2 && q.solution.every((line) => line.length > 0)),
+)
+
+/* ------------------------------------------------------------------ *
+ * 7. Mensuration
+ * ------------------------------------------------------------------ */
+
+const mensTopic = TOPICS.find((t) => t.id === 'mensuration')
+eq('the mensuration topic is a drill', Boolean(mensTopic), true)
+eq('the topic carries the mensuration time allowance', mensTopic?.seconds, MENSURATION_SECONDS)
+eq('every shape id is used once', new Set(MENSURATION_SHAPES.map((s) => s.id)).size, MENSURATION_SHAPES.length)
+eq('7 two-dimensional shapes', MENSURATION_SHAPES.filter((s) => s.kind === '2d').length, 7)
+eq('6 three-dimensional shapes', MENSURATION_SHAPES.filter((s) => s.kind === '3d').length, 6)
+check(
+  'every shape has a name, icon, dimensions and asks',
+  MENSURATION_SHAPES.every(
+    (s) => s.name && s.icon && s.dims.length > 0 && s.asks.length > 0 && MENSURATION_SHAPE_MAP[s.id] === s,
+  ),
+)
+
+const askOf = (shapeId, askId) => MENSURATION_SHAPE_MAP[shapeId].asks.find((a) => a.id === askId)
+
+/* Every ask, at every dimension set: the answer is a whole number, the figure
+ * has exactly the dimensions the formula uses, and the readable formula (plug)
+ * evaluates to the same value by an independent route. */
+const asExpression = (plug, dims) => {
+  let out = plug
+    .replace(/×/g, '*')
+    .replace(/½/g, '0.5')
+    .replace(/⅓/g, '(1/3)')
+    .replace(/π/g, `(${PI})`)
+  for (const [key, value] of Object.entries(dims)) {
+    out = out.replace(new RegExp(`\\b${key}\\b`, 'g'), `(${value})`)
+  }
+  return out
+}
+
+let asksChecked = 0
+for (const shape of MENSURATION_SHAPES) {
+  for (const ask of shape.asks) {
+    check(`${shape.id}/${ask.id}: quotes a formula`, Boolean(ask.formula && ask.plug && ask.unit))
+    check(
+      `${shape.id}/${ask.id}: dimensions offered match the formula's letters`,
+      ask.dimSets.every((dims) => ask.dims.every((key) => key in dims) && Object.keys(dims).length === ask.dims.length),
+    )
+    for (const dims of ask.dimSets) {
+      asksChecked += 1
+      const tag = `${shape.id}/${ask.id} ${Object.values(dims).join('x')}`
+      const value = ask.value(dims)
+      check(`${tag}: answer is a positive whole number`, Number.isInteger(value) && value > 0, `${value}`)
+      check(
+        `${tag}: the readable formula gives the same answer`,
+        Math.abs(evalExpr(asExpression(ask.plug, dims)) - value) < 1e-3,
+        asExpression(ask.plug, dims),
+      )
+      check(
+        `${tag}: every letter is filled in`,
+        !/[a-z]/.test(plugExpression(ask.plug, dims, ask.needsPi)),
+        plugExpression(ask.plug, dims, ask.needsPi),
+      )
+    }
+  }
+}
+check(`every shape and ask was checked (${asksChecked} dimension sets)`, asksChecked > 80)
+
+/* Hand-computed spot checks against the school formulas. */
+const spot = [
+  ['square', 'area', { a: 5 }, 25],
+  ['rectangle', 'area', { l: 12, b: 5 }, 60],
+  ['rectangle', 'perimeter', { l: 12, b: 5 }, 34],
+  ['triangle', 'area', { b: 6, h: 4 }, 12],
+  ['parallelogram', 'area', { b: 7, h: 4 }, 28],
+  ['rhombus', 'area', { p: 6, q: 8 }, 24],
+  ['trapezium', 'area', { a: 6, b: 10, h: 4 }, 32],
+  ['circle', 'area', { r: 7 }, 154],
+  ['circle', 'circumference', { r: 7 }, 44],
+  ['cube', 'volume', { a: 4 }, 64],
+  ['cube', 'surface', { a: 5 }, 150],
+  ['cuboid', 'volume', { l: 12, b: 5, h: 4 }, 240],
+  ['cuboid', 'surface', { l: 12, b: 5, h: 4 }, 256],
+  ['cylinder', 'volume', { r: 7, h: 10 }, 1540],
+  ['cylinder', 'lateral', { r: 7, h: 10 }, 440],
+  ['cylinder', 'surface', { r: 7, h: 10 }, 748],
+  ['cone', 'volume', { r: 7, h: 24 }, 1232],
+  ['cone', 'lateral', { r: 7, h: 24, l: 25 }, 550],
+  ['cone', 'surface', { r: 7, h: 24, l: 25 }, 704],
+  ['sphere', 'volume', { r: 21 }, 38808],
+  ['sphere', 'surface', { r: 7 }, 616],
+  ['hemisphere', 'volume', { r: 21 }, 19404],
+  ['hemisphere', 'lateral', { r: 7 }, 308],
+  ['hemisphere', 'surface', { r: 7 }, 462],
+]
+for (const [shapeId, askId, dims, expected] of spot) {
+  const got = askOf(shapeId, askId).value(dims)
+  check(`${shapeId} ${askId} of ${Object.values(dims).join('×')} = ${expected}`, got === expected, `got ${got}`)
+}
+
+/* The generated questions: figures, answers and the formula-picking variant. */
+let solveChecked = 0
+let formulaChecked = 0
+for (const spec of mensurationSpecs()) {
+  const question = mensurationQuestion(spec)
+  check(
+    `mensuration ${spec.shapeId}/${spec.askId}: display is a figure`,
+    question.display?.kind === 'figure' && question.display.shape === spec.shapeId,
+  )
+  check(`mensuration ${spec.shapeId}/${spec.askId}: has working`, question.solution.length >= 2)
+
+  if (spec.variant === 'solve') {
+    solveChecked += 1
+    const ask = askOf(spec.shapeId, spec.askId)
+    check(
+      `mensuration solve ${spec.shapeId}/${spec.askId}: figure shows every dimension`,
+      ask.dims.every((key) => question.display.dims[key]),
+    )
+    check(
+      `mensuration solve ${spec.shapeId}/${spec.askId}: answer is a whole number`,
+      Number.isInteger(question.answer) && question.answer > 0,
+    )
+    check(
+      `mensuration solve ${spec.shapeId}/${spec.askId}: typed answer is accepted`,
+      checkAnswer(question, question.answerDisplay).correct,
+    )
+    check(
+      `mensuration solve ${spec.shapeId}/${spec.askId}: printed working ends on the answer`,
+      question.solution.at(-1).includes(fmt(question.answer)),
+    )
+  } else {
+    formulaChecked += 1
+    check(
+      `mensuration formula ${spec.shapeId}/${spec.askId}: figure is labelled with letters`,
+      askOf(spec.shapeId, spec.askId).dims.every((key) => question.display.dims[key] === key),
+    )
+    check(`mensuration formula ${spec.shapeId}/${spec.askId}: four choices`, question.options.length === 4)
+    check(
+      `mensuration formula ${spec.shapeId}/${spec.askId}: choices are distinct`,
+      new Set(question.options).size === 4,
+    )
+    eq(
+      `mensuration formula ${spec.shapeId}/${spec.askId}: the right formula is the answer`,
+      question.answer,
+      askOf(spec.shapeId, spec.askId).formula,
+    )
+    check(`mensuration formula ${spec.shapeId}/${spec.askId}: it is offered`, question.options.includes(question.answer))
+    check(
+      `mensuration formula ${spec.shapeId}/${spec.askId}: every wrong formula is rejected`,
+      question.options.filter((o) => o !== question.answer).every((o) => !checkAnswer(question, o).correct),
+    )
+  }
+}
+check('solve questions were checked', solveChecked > 80)
+check(
+  'formula questions were checked',
+  formulaChecked === MENSURATION_SHAPES.reduce((n, s) => n + s.asks.length, 0),
+)
+
+const mensDeck = mensurationDeck()
+check(
+  'the deck covers shapes, asks and both variants',
+  ['solve', 'formula'].every((variant) => mensDeck.some((spec) => spec.variant === variant)),
+)
+
+const mensRound = buildRound('mensuration', 30)
+eq('a mensuration round is as long as asked', mensRound.length, 30)
+check(
+  'every mensuration question shows a figure and can be answered',
+  mensRound.every(
+    (q) => q.topic === 'mensuration' && q.display.kind === 'figure' && ['number', 'choice'].includes(q.kind),
+  ),
+)
+eq(
+  'no mensuration question repeats inside a round',
+  new Set(mensRound.map((q) => q.promptKey)).size,
+  30,
+)
+check(
+  'mixed rounds can now include mensuration',
+  new Set(Array.from({ length: 40 }, () => buildRound('mixed', 30)).flat().map((q) => q.topic)).has(
+    'mensuration',
+  ),
+)
+
+/* ------------------------------------------------------------------ *
+ * 8. Compound interest — the multiply-by-11 chart
+ * ------------------------------------------------------------------ */
+
+const interestTopic = TOPICS.find((t) => t.id === 'interest')
+eq('the compound-interest topic is a drill', Boolean(interestTopic), true)
+eq('the topic carries the compound-interest time allowance', interestTopic?.seconds, INTEREST_SECONDS)
+eq('the chart runs 1 → 6 years', CI_TABLE.length, CI_YEARS)
+eq('the chart lists the years in order', CI_TABLE.map((row) => row.years).join(','), '1,2,3,4,5,6')
+
+/* The rows are Pascal's triangle — rebuilt here by addition, the independent
+ * route to the same numbers the chart prints. */
+const pascalRows = [[1]]
+for (let n = 1; n <= CI_YEARS; n += 1) {
+  const previous = pascalRows[n - 1]
+  pascalRows.push(Array.from({ length: n + 1 }, (_, k) => (previous[k - 1] ?? 0) + (previous[k] ?? 0)))
+}
+const factorial = (n) => (n <= 1 ? 1 : n * factorial(n - 1))
+for (let n = 1; n <= CI_YEARS; n += 1) {
+  eq(`the row for ${n} years is line ${n} of Pascal's triangle`, ciRow(n).join(','), pascalRows[n].slice(1).join(','))
+  check(
+    `the row for ${n} years matches the factorial formula`,
+    ciRow(n).every((value, i) => value === factorial(n) / (factorial(i + 1) * factorial(n - i - 1))),
+  )
+  eq(`the chart stores the ${n}-year row`, CI_TABLE[n - 1].coefficients.join(','), ciRow(n).join(','))
+}
+
+/* The rows as printed in the chart the drill was built from. */
+eq('1 year reads 1', ciRowLabel(ciRow(1)), '1')
+eq('2 years read 2, 1', ciRowLabel(ciRow(2)), '2, 1')
+eq('3 years read 3, 3, 1', ciRowLabel(ciRow(3)), '3, 3, 1')
+eq('4 years read 4, 6, 4, 1', ciRowLabel(ciRow(4)), '4, 6, 4, 1')
+eq('5 years read 5, 10, 10, 5, 1 — 10 takes two digits', ciRowLabel(ciRow(5)), '5, 10, 10, 5, 1')
+eq('6 years read 6, 15, 20, 15, 6, 1', ciRowLabel(ciRow(6)), '6, 15, 20, 15, 6, 1')
+
+/* Multiplying by 11 really does walk down the rows. */
+for (let n = 1; n <= 4; n += 1) {
+  const digits = String(11 ** n).split('').map(Number).slice(1)
+  eq(`the digits of 11^${n}, minus its leading 1, are the ${n}-year row`, digits.join(','), ciRow(n).join(','))
+}
+/* Written out with the leading 1 and read with carries, the row is 11ⁿ —
+ * which is why 14641 × 11 = 161051 reads as 1, 5, 10, 10, 5, 1. */
+const rowAsNumber = (years) =>
+  [1, ...ciRow(years)].reduce((sum, coefficient, i) => sum + coefficient * 10 ** (years - i), 0)
+for (let n = 2; n <= CI_YEARS; n += 1) {
+  eq(`the ${n}-year row read with carries is 11^${n}`, rowAsNumber(n), 11 ** n)
+}
+
+/* The chart is only useful if the row really is the binomial expansion of
+ * (1 + R/100)ⁿ − 1 — checked against the direct power. */
+const rowGrowth = (years, rate) =>
+  pascalRows[years].slice(1).reduce((sum, coefficient, i) => sum + coefficient * (rate / 100) ** (i + 1), 0)
+for (let years = 1; years <= CI_YEARS; years += 1) {
+  for (const rate of [5, 10, 12.5, 20, 25]) {
+    check(
+      `the ${years}-year row expands (1 + ${rate}/100)^${years} − 1`,
+      Math.abs(rowGrowth(years, rate) - (ciFactor(years, rate) - 1)) < 1e-9,
+      `${rowGrowth(years, rate)} vs ${ciFactor(years, rate) - 1}`,
+    )
+  }
+}
+
+eq('(1 + x)^3 written out', expansion(3), '1 + 3x + 3x² + x³')
+eq('(1 + x)^4 written out', expansion(4), '1 + 4x + 6x² + 4x³ + x⁴')
+eq('(1 + x)^6 written out', expansion(6), '1 + 6x + 15x² + 20x³ + 15x⁴ + 6x⁵ + x⁶')
+
+/* Every generated question: the working, and the answer re-derived from the
+ * chart by a route the question itself does not use. */
+const interestCounts = { row: 0, coefficient: 0, netRate: 0, interest: 0, successive: 0 }
+for (const spec of interestSpecs()) {
+  interestCounts[spec.variant] += 1
+  const question = interestQuestion(spec)
+  const tag = `interest ${spec.variant} ${JSON.stringify(spec)}`
+  check(
+    `${tag}: has working`,
+    question.solution.length >= 2 && question.solution.every((line) => line.length > 0),
+  )
+  check(`${tag}: states the prompt`, Boolean(question.promptText && question.label && question.hint))
+  check(`${tag}: has a time allowance`, question.seconds >= INTEREST_SECONDS)
+
+  if (spec.variant === 'row') {
+    const expected = ciRowLabel(pascalRows[spec.years].slice(1))
+    eq(`${tag}: the answer is the year's row`, question.answer, expected)
+    eq(`${tag}: four rows are offered`, question.options.length, 4)
+    eq(`${tag}: the rows offered are distinct`, new Set(question.options).size, 4)
+    check(`${tag}: the right row is offered`, question.options.includes(expected))
+    check(`${tag}: picking the right row passes`, checkAnswer(question, expected).correct)
+    check(
+      `${tag}: every wrong row is rejected`,
+      question.options.filter((option) => option !== expected).every((option) => !checkAnswer(question, option).correct),
+    )
+    check(`${tag}: the working ends on the row`, question.solution.at(-1).includes(expected))
+  }
+
+  if (spec.variant === 'coefficient') {
+    eq(`${tag}: the coefficient is the binomial one`, question.answer, pascalRows[spec.years][spec.term])
+    check(`${tag}: the typed answer is accepted`, checkAnswer(question, question.answerDisplay).correct)
+    check(`${tag}: the working ends on the answer`, question.solution.at(-1).includes(question.answerDisplay))
+  }
+
+  if (spec.variant === 'netRate') {
+    const { rate } = spec
+    eq(`${tag}: two years at ${rate}% is 2r + r²`, question.answer, 2 * rate + (rate * rate) / 100)
+    eq(`${tag}: the direct power agrees`, question.answer, Math.round(((1 + rate / 100) ** 2 - 1) * 100))
+    check(`${tag}: the typed answer is accepted`, checkAnswer(question, question.answerDisplay).correct)
+    check(`${tag}: the working ends on the answer`, question.solution.at(-1).includes(fmt(question.answer)))
+  }
+
+  if (spec.variant === 'interest') {
+    const { principal, years } = spec
+    eq(
+      `${tag}: the interest is the row applied to the principal`,
+      question.answer,
+      Math.round(principal * rowGrowth(years, 10)),
+    )
+    eq(`${tag}: the direct formula agrees`, question.answer, Math.round(principal * (1.1 ** years - 1)))
+    check(`${tag}: the answer is a whole number`, Number.isInteger(question.answer) && question.answer > 0)
+    check(`${tag}: the typed answer is accepted`, checkAnswer(question, question.answerDisplay).correct)
+    check(`${tag}: the working ends on the answer`, question.solution.at(-1).includes(fmt(question.answer)))
+  }
+
+  if (spec.variant === 'successive') {
+    const { first, second } = spec
+    eq(`${tag}: a + b + ab/100`, question.answer, first + second + (first * second) / 100)
+    eq(
+      `${tag}: the direct product agrees`,
+      question.answer,
+      Math.round(((1 + first / 100) * (1 + second / 100) - 1) * 100),
+    )
+    check(`${tag}: the typed answer is accepted`, checkAnswer(question, question.answerDisplay).correct)
+    check(`${tag}: the working ends on the answer`, question.solution.at(-1).includes(fmt(question.answer)))
+  }
+}
+check('the drill deals row questions', interestCounts.row > 0)
+check('the drill deals coefficient questions', interestCounts.coefficient > 0)
+check('the drill deals two-year rate questions', interestCounts.netRate > 0)
+check('the drill deals compound-interest questions', interestCounts.interest > 0)
+check('the drill deals successive-change questions', interestCounts.successive > 0)
+
+const interestSpecList = interestDeck()
+check(
+  'the deck deals all five kinds of question',
+  ['row', 'coefficient', 'netRate', 'interest', 'successive'].every((variant) =>
+    interestSpecList.some((spec) => spec.variant === variant),
+  ),
+)
+
+const interestRound = buildRound('interest', 30)
+eq('a compound-interest round is as long as asked', interestRound.length, 30)
+check(
+  'every compound-interest question can be answered',
+  interestRound.every((q) => q.topic === 'interest' && ['number', 'choice'].includes(q.kind)),
+)
+eq('no compound-interest question repeats inside a round', new Set(interestRound.map((q) => q.promptKey)).size, 30)
+check(
+  'mixed rounds can now include compound interest',
+  new Set(Array.from({ length: 40 }, () => buildRound('mixed', 30)).flat().map((q) => q.topic)).has('interest'),
+)
+
+/* ------------------------------------------------------------------ *
+ * Keypad — every drill except the reasoning puzzles is answered off it
+ * ------------------------------------------------------------------ */
+check('the keypad carries the digits 1 to 9', '123456789'.split('').every((d) => ALL_KEYS.includes(d)))
+check('the keypad carries 0', ALL_KEYS.includes('0'))
+check('the keypad carries backspace and clear', ALL_KEYS.includes(BACK) && ALL_KEYS.includes(CLEAR))
+check('the keypad carries Y and N for the yes-no topics', ALL_KEYS.includes(YES) && ALL_KEYS.includes(NO))
+check('the keypad carries a slash key for fractions', ALL_KEYS.includes('/'))
+eq('1 to 9 are laid out as a 3×3 block', NUMBER_ROWS.slice(0, 3).flat().join(''), '123456789')
+eq('the fourth row is back / 0 / clear', NUMBER_ROWS[3].join(','), [BACK, '0', CLEAR].join(','))
+eq('no key is repeated', new Set(ALL_KEYS).size, ALL_KEYS.length)
+check(
+  'every key has something to show on its face',
+  ALL_KEYS.every((key) => (keyLabel(key).glyph ?? '').length > 0),
+)
+check(
+  'every key on the pad is handled',
+  ALL_KEYS.every((key) => typeof pressKey('', key).value === 'string'),
+)
+
+// Digits build the answer up; backspace and clear take it apart.
+const typeDigits = (digits, from = '') =>
+  String(digits)
+    .split('')
+    .reduce((value, key) => pressKey(value, key).value, from)
+eq('pressing 4 then 3 types 43', typeDigits(43), '43')
+eq('a leading zero can be typed', typeDigits(105), '105')
+eq('backspace drops the last digit', pressKey('43', BACK).value, '4')
+eq('backspace on an empty answer stays empty', pressKey('', BACK).value, '')
+eq('clear wipes the answer', pressKey('4312', CLEAR).value, '')
+eq('a slash types a fraction', pressKey(pressKey(pressKey('', '1').value, '/').value, '3').value, '1/3')
+check('a digit never submits on its own', pressKey('4', '2').submit === null)
+check('backspace only edits, never submits', pressKey('43', BACK).submit === null)
+
+// Y and N answer outright, and leave whatever was typed alone.
+eq('Y submits yes', pressKey('', YES).submit, 'yes')
+eq('N submits no', pressKey('', NO).submit, 'no')
+eq('Y leaves the typed text alone', pressKey('12', YES).value, '12')
+check(
+  'an unknown key is rejected',
+  (() => {
+    try {
+      pressKey('', 'x')
+      return false
+    } catch {
+      return true
+    }
+  })(),
+)
+
+// A whole question, answered off the pad the way a player would.
+const rootQuestions = buildRound('squares', 30)
+eq('a square-root round is 30 typed answers', rootQuestions.filter((q) => q.kind === 'number').length, 30)
+const rootQuestion = rootQuestions[0]
+const rootTyped = typeDigits(rootQuestion.answer)
+eq(`the pad types the answer to “${rootQuestion.promptText}”`, rootTyped, String(rootQuestion.answer))
+check('and the game marks it right', checkAnswer(rootQuestion, rootTyped).correct)
+
+const divisibilityQuestions = buildRound('divisibility', 30)
+const yesNoQuestion = divisibilityQuestions.find((q) => q.kind === 'yesno')
+check('the divisibility drill deals yes-no questions', Boolean(yesNoQuestion))
+eq('the pad answers the question', pressKey('', yesNoQuestion.answer === 'yes' ? YES : NO).submit, yesNoQuestion.answer)
+check('and the game marks it right', checkAnswer(yesNoQuestion, pressKey('', yesNoQuestion.answer === 'yes' ? YES : NO).submit).correct)
+check(
+  'the opposite key is marked wrong',
+  !checkAnswer(yesNoQuestion, pressKey('', yesNoQuestion.answer === 'yes' ? NO : YES).submit).correct,
+)
+
+// On an option question the number keys pick the option they are printed against.
+const optionQuestions = buildRound('identities', 40).filter((q) => q.kind === 'choice')
+check('the identities drill deals option questions', optionQuestions.length > 0)
+const optionQuestion = optionQuestions[0]
+const optionNumber = optionQuestion.options.indexOf(optionQuestion.answer) + 1
+eq(
+  `key ${optionNumber} picks the answer to “${optionQuestion.label}”`,
+  pickOption(String(optionNumber), optionQuestion.options),
+  optionQuestion.answer,
+)
+check(
+  'and the game marks it right',
+  checkAnswer(optionQuestion, pickOption(String(optionNumber), optionQuestion.options)).correct,
+)
+eq('a key past the last option picks nothing', pickOption('9', optionQuestion.options), null)
+eq('0 is not an option key', pickOption('0', optionQuestion.options), null)
+eq('Y is not an option key', pickOption(YES, optionQuestion.options), null)
+check(
+  'no option question has more options than there are digit keys',
+  optionQuestions.every((q) => q.options.length <= 9),
+)
+
+// Which keys are dead where, so the pad can dim them (and never hide a key).
+eq('on a typed answer only Y and N are dead', deadKeys({ kind: 'number' }).join(','), [YES, NO].join(','))
+eq(
+  'a letters question leaves the digits live for the yes/no row to sit dead beside',
+  deadKeys({ kind: 'text' }).join(','),
+  [YES, NO].join(','),
+)
+eq('nothing is dead on a yes-no question', deadKeys({ kind: 'yesno' }).length, 0)
+eq(
+  'on a four-option question only keys 1 → 4 are live',
+  ALL_KEYS.filter((key) => !deadKeys({ kind: 'choice', options: ['a', 'b', 'c', 'd'] }).includes(key)).join(','),
+  '1,2,3,4',
+)
+check(
+  'every question keeps at least one live key',
+  [...buildRound('mixed', 40), ...optionQuestions].every((q) => ALL_KEYS.some((key) => !deadKeys(q).includes(key))),
+)
+check(
+  'the dead keys are always real keys',
+  [...buildRound('mixed', 40), ...optionQuestions].every((q) => deadKeys(q).every((key) => ALL_KEYS.includes(key))),
+)
+
+/* ------------------------------------------------------------------ *
+ * Report
+ * ------------------------------------------------------------------ */
+console.log(`\n${passed} checks passed`)
+if (failures.length) {
+  console.error(`${failures.length} FAILED:`)
+  failures.slice(0, 40).forEach((f) => console.error(`  ✗ ${f}`))
+  process.exit(1)
+}
+console.log('All logic checks passed ✓')

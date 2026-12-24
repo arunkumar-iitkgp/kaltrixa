@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native'
 import { fmt } from '../lib/format.js'
-import { COLORS } from '../theme.js'
+import { COLORS, TYPE } from '../theme.js'
 import ShapeFigure from './ShapeFigure.jsx'
 
 /** Unicode superscripts, so an exponent sits raised on every Android font. */
@@ -15,7 +15,7 @@ export const superscript = (text) => [...String(text)].map((c) => SUP[c] ?? c).j
  * Renders maths as it is written on the board: `^2` becomes a superscript and
  * `▢` the blank box the player is filling in.
  */
-export function MathText({ text, style, accent = COLORS.accent }) {
+export function MathText({ text, style, accent = COLORS.muted }) {
   const parts = String(text ?? '').split(/(\^[A-Za-z0-9+\-−]+|▢)/g)
   return (
     <Text style={style}>
@@ -24,7 +24,7 @@ export function MathText({ text, style, accent = COLORS.accent }) {
         if (part.startsWith('^')) return superscript(part.slice(1))
         if (part === '▢') {
           return (
-            <Text key={i} style={{ color: accent, fontWeight: '700' }} accessibilityLabel="the missing piece">
+            <Text key={i} style={{ ...TYPE.strong, color: accent }} accessibilityLabel="the missing piece">
               ?
             </Text>
           )
@@ -36,7 +36,7 @@ export function MathText({ text, style, accent = COLORS.accent }) {
 }
 
 /** Renders a question prompt from its structured `display` descriptor. */
-export default function QuestionDisplay({ display, accent = COLORS.accent }) {
+export default function QuestionDisplay({ display, accent = COLORS.muted }) {
   if (!display) return null
 
   switch (display.kind) {
@@ -87,11 +87,11 @@ export default function QuestionDisplay({ display, accent = COLORS.accent }) {
 }
 
 const styles = StyleSheet.create({
-  power: { fontSize: 30, fontWeight: '700', color: COLORS.text },
-  equals: { color: COLORS.muted, fontSize: 20 },
-  math: { fontSize: 24, color: COLORS.text },
+  power: { ...TYPE.monoMathLarge, color: COLORS.text },
+  equals: { ...TYPE.monoInput, color: COLORS.muted },
+  math: { ...TYPE.monoMath, color: COLORS.text },
   fraction: { alignItems: 'center' },
-  fractionNum: { fontSize: 26, fontWeight: '700', color: COLORS.text },
+  fractionNum: { ...TYPE.monoMath, color: COLORS.text },
   fractionBar: { height: 2, width: 46, marginVertical: 3 },
-  fractionDen: { fontSize: 26, fontWeight: '700', color: COLORS.text },
+  fractionDen: { ...TYPE.monoMath, color: COLORS.text },
 })
