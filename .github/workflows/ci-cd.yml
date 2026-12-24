@@ -75,24 +75,42 @@ jobs:
       - name: Logic tests
         run: npm test
 
+  prepare:
+    name: Select build targets
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - name: Compute build matrix
+        id: set
+        shell: bash
+        env:
+          TARGET: ${{ github.event.inputs.build_target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            apk)
+              echo 'matrix={"include":[{"target":"apk","profile":"preview"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            aab)
+              echo 'matrix={"include":[{"target":"aab","profile":"production"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'matrix={"include":[{"target":"apk","profile":"preview"},{"target":"aab","profile":"production"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   build:
     name: Build ${{ matrix.target }}
-    needs: quality
-    if: >-
-      github.event_name != 'pull_request' &&
-      (github.event_name != 'workflow_dispatch' ||
-       github.event.inputs.build_target == 'both' ||
-       github.event.inputs.build_target == matrix.target)
+    needs: [quality, prepare]
+    if: github.event_name != 'pull_request' && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: apk
-            profile: preview
-          - target: aab
-            profile: production
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
