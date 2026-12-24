@@ -92,13 +92,13 @@ jobs:
           set -euo pipefail
           case "$TARGET" in
             apk)
-              echo 'matrix={"include":[{"target":"apk","profile":"preview"}]}' >> "$GITHUB_OUTPUT"
+              echo 'matrix={"include":[{"target":"apk","task":"assembleRelease"}]}' >> "$GITHUB_OUTPUT"
               ;;
             aab)
-              echo 'matrix={"include":[{"target":"aab","profile":"production"}]}' >> "$GITHUB_OUTPUT"
+              echo 'matrix={"include":[{"target":"aab","task":"bundleRelease"}]}' >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo 'matrix={"include":[{"target":"apk","profile":"preview"},{"target":"aab","profile":"production"}]}' >> "$GITHUB_OUTPUT"
+              echo 'matrix={"include":[{"target":"apk","task":"assembleRelease"},{"target":"aab","task":"bundleRelease"}]}' >> "$GITHUB_OUTPUT"
               ;;
           esac
 
@@ -107,7 +107,7 @@ jobs:
     needs: [quality, prepare]
     if: github.event_name != 'pull_request' && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
@@ -123,11 +123,14 @@ jobs:
           node-version: 24
           cache: npm
 
-      - name: Set up Expo and EAS CLI
-        uses: expo/expo-github-action@v9
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install dependencies
         run: npm ci
@@ -180,58 +183,74 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > google-services.json
           test -s google-services.json
 
-      - name: Include temporary secret files in the EAS upload snapshot
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp .gitignore .easignore
-          printf '\n# Temporary CI-only secret files\n!.env\n!google-services.json\n' >> .easignore
-          git status --short -- .env google-services.json
-
-      - name: Build Android ${{ matrix.target }} with EAS
+      - name: Validate Android signing secrets
         shell: bash
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          eas build --platform android --profile "${{ matrix.profile }}" \
-            --non-interactive --wait --json > "$RUNNER_TEMP/eas-build.json"
+          for name in \
+            ANDROID_KEYSTORE_BASE64 \
+            ANDROID_KEYSTORE_PASSWORD \
+            ANDROID_KEY_ALIAS \
+            ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub secret: $name"
+              exit 1
+            fi
+          done
 
-      - name: Download artifact and write build summary
+      - name: Write temporary release keystore from GitHub Secret
         shell: bash
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          build_json="$RUNNER_TEMP/eas-build.json"
-          jq -e . "$build_json" > /dev/null
-          filter='if type == "array" then .[0] else . end'
-          build_id=$(jq -r "${filter} | .id // empty" "$build_json")
-          build_page=$(jq -r "${filter} | .buildDetailsPageUrl // empty" "$build_json")
-          artifact_url=$(jq -r "${filter} | .artifacts.applicationArchiveUrl // .artifacts.buildUrl // empty" "$build_json")
-          if [ -z "$build_id" ]; then
-            echo "::error::Could not read build ID from EAS output"
-            exit 1
-          fi
-          if [ -z "$build_page" ]; then
-            build_page="https://expo.dev/accounts/arunkumar-iitkgp/projects/mental-maths-arcade/builds/${build_id}"
-          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          test -s "$RUNNER_TEMP/release.keystore"
+
+      - name: Generate Android project
+        shell: bash
+        env:
+          CI: '1'
+        run: npx expo prebuild --platform android --non-interactive --no-install
+
+      - name: Build ${{ matrix.target }} with Gradle
+        shell: bash
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew ${{ matrix.task }} --no-daemon --stacktrace
+
+      - name: Collect ${{ matrix.target }} artifact
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p artifacts
-          artifact_file="artifacts/kaltrixa-${{ matrix.target }}-${{ github.run_number }}.${{ matrix.target }}"
-          if [ -z "$artifact_url" ]; then
-            echo "::error::Could not read artifact URL from EAS output"
+          if [ "${{ matrix.target }}" = "apk" ]; then
+            src=$(find android/app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
+          else
+            src=$(find android/app/build/outputs/bundle/release -type f -name '*.aab' | head -n 1)
+          fi
+          if [ -z "${src:-}" ]; then
+            echo "::error::Could not find the ${{ matrix.target }} build output"
             exit 1
           fi
-          curl --fail --location --retry 3 --header "Authorization: Bearer ${EXPO_TOKEN}" \
-            --output "$artifact_file" "$artifact_url"
-          test -s "$artifact_file"
-          {
-            echo "### Android ${{ matrix.target }} build"
-            echo ""
-            echo "- Target: \`${{ matrix.target }}\` (EAS profile \`${{ matrix.profile }}\`)"
-            echo "- EAS build page: ${build_page}"
-            echo "- GitHub artifact: \`kaltrixa-${{ matrix.target }}-${{ github.run_number }}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          dest="artifacts/kaltrixa-${{ matrix.target }}-${{ github.run_number }}.${{ matrix.target }}"
+          cp "$src" "$dest"
+          size=$(du -h "$dest" | cut -f1)
+          echo "- File: \`$(basename "$dest")\` (${size})" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$dest"
 
       - name: Upload ${{ matrix.target }} artifact
         uses: actions/upload-artifact@v4
@@ -245,4 +264,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f .env google-services.json .easignore "$RUNNER_TEMP/eas-build.json"
+          rm -f .env google-services.json "$RUNNER_TEMP/release.keystore"
+          rm -rf android
